@@ -3,6 +3,7 @@ import { GenUtils } from "@ipota/functions";
 export class TextBox {
     input;
     playSe;
+    defaults;
     box = document.createElement("div");
     name;
     text;
@@ -10,9 +11,12 @@ export class TextBox {
     timer;
     // boxをクリック/タップした瞬間を、「ok」が1回押されたのと同じ扱いにするためのフラグ
     boxClickPending = false;
-    constructor(input, playSe) {
+    constructor(input, playSe, 
+    /** sayで省いた項目に使う値。あとから書き換えてもよい(文字送りの速さの設定など) */
+    defaults = {}) {
         this.input = input;
         this.playSe = playSe;
+        this.defaults = defaults;
         this.box.innerHTML = `
             <div class="name"></div>
             <div class="text"></div>
@@ -52,7 +56,11 @@ export class TextBox {
         this.reset();
         this.show();
         for (const text of texts) {
-            yield* this.saySingle(text, config);
+            yield* this.saySingle(text, {
+                name: config.name,
+                charInterval: config.charInterval ?? this.defaults.charInterval,
+                canSkip: config.canSkip ?? this.defaults.canSkip,
+            });
             yield;
         }
         this.box.classList.add("hidden");

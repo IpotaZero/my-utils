@@ -2,10 +2,12 @@ import type { DigitalInput } from "@ipota/input";
 import type { LessThan } from "@ipota/my-utils";
 export interface TalkConfig {
     name?: string;
-    /** 1文字あたりの表示に要するフレーム数（既定値: 2） */
+    /** 1文字あたりの表示に要するフレーム数（既定値: 2。TextBoxのdefaultsで変えられる） */
     charInterval?: number;
     canSkip?: boolean;
 }
+/** sayで省いた項目に使う値。名前は会話ごとに違うので含めない */
+export type TalkDefaults = Omit<TalkConfig, "name">;
 export type AskSelectResult<Length extends number> = {
     type: "select";
     index: LessThan<Length>;
@@ -28,13 +30,17 @@ export type AskResult<Length extends number, O extends AskOptions> = AskSelectRe
 export declare class TextBox {
     private readonly input;
     private readonly playSe;
+    /** sayで省いた項目に使う値。あとから書き換えてもよい(文字送りの速さの設定など) */
+    defaults: TalkDefaults;
     readonly box: HTMLDivElement;
     private readonly name;
     private readonly text;
     private readonly option;
     private readonly timer;
     private boxClickPending;
-    constructor(input: DigitalInput.Reader<"ok" | "cancel" | "up" | "down" | "right" | "left">, playSe: () => void);
+    constructor(input: DigitalInput.Reader<"ok" | "cancel" | "up" | "down" | "right" | "left">, playSe: () => void, 
+    /** sayで省いた項目に使う値。あとから書き換えてもよい(文字送りの速さの設定など) */
+    defaults?: TalkDefaults);
     private isOkPushed;
     dispose(): void;
     get isShowing(): boolean;

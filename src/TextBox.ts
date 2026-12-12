@@ -4,10 +4,13 @@ import type { LessThan } from "@ipota/my-utils"
 
 export interface TalkConfig {
     name?: string
-    /** 1文字あたりの表示に要するフレーム数（既定値: 2） */
+    /** 1文字あたりの表示に要するフレーム数（既定値: 2。TextBoxのdefaultsで変えられる） */
     charInterval?: number
     canSkip?: boolean
 }
+
+/** sayで省いた項目に使う値。名前は会話ごとに違うので含めない */
+export type TalkDefaults = Omit<TalkConfig, "name">
 
 // --- 1. 返り値の型定義 (type プロパティによる XOR / 判別共用体) ---
 export type AskSelectResult<Length extends number> = {
@@ -52,6 +55,8 @@ export class TextBox {
     constructor(
         private readonly input: DigitalInput.Reader<"ok" | "cancel" | "up" | "down" | "right" | "left">,
         private readonly playSe: () => void,
+        /** sayで省いた項目に使う値。あとから書き換えてもよい(文字送りの速さの設定など) */
+        public defaults: TalkDefaults = {},
     ) {
         this.box.innerHTML = `
             <div class="name"></div>
@@ -99,7 +104,11 @@ export class TextBox {
         this.show()
 
         for (const text of texts) {
-            yield* this.saySingle(text, config)
+            yield* this.saySingle(text, {
+                name: config.name,
+                charInterval: config.charInterval ?? this.defaults.charInterval,
+                canSkip: config.canSkip ?? this.defaults.canSkip,
+            })
             yield
         }
 
