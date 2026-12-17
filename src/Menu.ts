@@ -28,17 +28,27 @@ type MenuOption_Submenu = BaseMenuOption & {
     subMenu: () => MenuOptionBox
 }
 
-export type MenuOption = MenuOption_Select | MenuOption_Submenu
+/**
+ * カーソルが乗らない選択肢。上下左右の移動ではこれを飛ばしてその先の選択肢に乗り
+ * マウスやタッチでのホバーと選択も受け付けない。
+ * 斜違いの配置で使うとたどり着けない選択肢ができうるので注意
+ */
+type MenuOption_Dummy = {
+    type: "dummy"
+    label: string | HTMLElement
+}
+
+export type MenuOption = MenuOption_Select | MenuOption_Submenu | MenuOption_Dummy
 
 export type MenuOptionBox = {
     // 選択肢を表示する要素のID。
     elementId: string
-    // 縦方向が行、横方向が列。1行1列だけの縦一列リストにしたい場合は [[opt1], [opt2], ...] のように各行1要素にする
+    // 縦方向が行横方向が列。1行1列だけの縦一列リストにしたい場合は [[opt1], [opt2], ...] のように各行1要素にする
     // renderのたびに再評価される (前回描画後に変化しうる内容を表示する場合に使う)
     options: () => MenuOption[][]
     // 一番上に表示
-    title?: string
-    // 一度に表示する最大行数。指定時、それを超える分は疑似スクロール（表示範囲の入れ替えと▲▼インジケーター）で扱う
+    title?: () => string
+    // 一度に表示する最大行数。指定時それを超える分は疑似スクロール（表示範囲の入れ替えと▲▼インジケーター）で扱う
     maxVisibleRows?: number
     // このボックスが開かれた瞬間のカーソル位置。省略時は{row: 0, col: 0}
     initialCursor?: () => MenuCursor
@@ -47,12 +57,12 @@ export type MenuOptionBox = {
 /**Menuで使うアクション（DigitalInput用） */
 export type ActionMenu = "ok" | "cancel" | "up" | "down" | "left" | "right"
 
-/** 現在選択中の位置。row=何行目、col=行の中の何列目 */
+/** 現在選択中の位置。row=何行目col=行の中の何列目 */
 export type MenuCursor = { row: number; col: number }
 
 type MenuInput = DigitalInput.Reader<ActionMenu>
 
-// disabledもホバーできなくてはならない。ホバーできなくすると、例えば斜違いの状況の場合、非disabledのものにホバーできなくなる。
+// disabledもホバーできなくてはならない。ホバーできなくすると例えば斜違いの状況の場合非disabledのものにホバーできなくなる。
 
 type MenuLayer = {
     box: MenuOptionBox
@@ -63,7 +73,7 @@ type MenuLayer = {
 // レイヤーの表示/非表示切り替えにかけるフェード時間(ms)
 const TRANSITION_MS = 100
 
-// 触れてから離すまでにこの距離(px)以上動いたら、タップではなくなぞり(ホバー)とみなす
+// 触れてから離すまでにこの距離(px)以上動いたらタップではなくなぞり(ホバー)とみなす
 const TAP_TOLERANCE_PX = 10
 
 export class Menu {
@@ -72,7 +82,7 @@ export class Menu {
 
     // カーソルのスタック
     private history: MenuCursor[] = []
-    // MenuOptionBoxと、評価済みのoptionsをセットで保持する
+    // MenuOptionBoxと評価済みのoptionsをセットで保持する
     private layerStack: MenuLayer[]
     private hidesStack: string[][] = []
     private showsStack: string[][] = []
@@ -82,6 +92,10 @@ export class Menu {
 
     // 触れ始めの位置。指が動きすぎた(=タップではなくホバー目的のなぞり)場合や複数指の場合はundefined
     private tapStart: { x: number; y: number } | undefined
+
+    // 開いた直後のカーソル位置のonFocusをまだ呼んでいない。
+    // コンストラクタの中で呼ぶと呼び出し側がまだこのMenuを受け取れていないので最初のupdateで呼ぶ
+    private focusPending = true
 
     onBack = () => {}
 
@@ -100,7 +114,7 @@ export class Menu {
         this.container.innerHTML = baseHtml
         this.container.addEventListener("click", (e) => this.handleContainerClick(e))
         this.container.addEventListener("mouseover", (e) => this.handleContainerHover(e))
-        // タッチではmouseoverが指の移動に追従して発火しないので、touchイベントでホバー相当(指が乗っている選択肢へのカーソル移動)を扱う
+        // タッチではmouseoverが指の移動に追従して発火しないのでtouchイベントでホバー相当(指が乗っている選択肢へのカーソル移動)を扱う
         this.container.addEventListener("touchstart", (e) => this.handleContainerTouchStart(e), { passive: true })
         this.container.addEventListener("touchmove", (e) => this.handleContainerTouchMove(e), { passive: true })
         this.container.addEventListener("touchend", (e) => this.handleContainerTouchEnd(e), { passive: false })
@@ -113,6 +127,8 @@ export class Menu {
     }
 
     update() {
+        if (this.focusPending) this.focusCurrent()
+
         if (this.input.isRepeatPushed("up", 50, 500)) {
             if (this.moveRow(-1)) this.se.playCursor()
         } else if (this.input.isRepeatPushed("down", 50, 500)) {
@@ -143,7 +159,7 @@ export class Menu {
         return undefined
     }
 
-    // 現在のレイヤーのスクロールインジケーターなら、上(-1)か下(1)を返す
+    // 現在のレイヤーのスクロールインジケーターなら上(-1)か下(1)を返す
     private findScrollDiff(target: EventTarget | null): -1 | 1 | undefined {
         const indicatorEl = (target as HTMLElement | null)?.closest<HTMLElement>(".menu-scroll-indicator")
         if (!indicatorEl) return undefined
@@ -153,10 +169,11 @@ export class Menu {
         return undefined
     }
 
-    // 選択肢なら選択、スクロールインジケーターなら1行スクロールする
+    // 選択肢なら選択スクロールインジケーターなら1行スクロールする
     private activate(target: EventTarget | null) {
         const cell = this.findOptionCell(target)
         if (cell) {
+            if (!this.isHoverable(cell.row, cell.col)) return
             this.moveCursorTo(cell.row, cell.col)
             this.select()
             return
@@ -177,7 +194,7 @@ export class Menu {
         this.moveCursorTo(cell.row, cell.col)
     }
 
-    // touchイベントのtargetは触れ始めた要素に固定されるので、指の現在位置から選択肢を引き直す
+    // touchイベントのtargetは触れ始めた要素に固定されるので指の現在位置から選択肢を引き直す
     private findOptionCellAtTouch(touch: Touch | undefined): MenuCursor | undefined {
         if (!touch) return undefined
 
@@ -209,8 +226,8 @@ export class Menu {
         this.hoverTouch(touch)
     }
 
-    // ほとんど動かさずに離した(タップ)場合のみ、指の位置にある選択肢の選択やインジケーターのスクロールを行う。
-    // touchendをpreventDefaultするので、この後に疑似clickは発火しない
+    // ほとんど動かさずに離した(タップ)場合のみ指の位置にある選択肢の選択やインジケーターのスクロールを行う。
+    // touchendをpreventDefaultするのでこの後に疑似clickは発火しない
     private handleContainerTouchEnd(e: TouchEvent) {
         e.preventDefault()
 
@@ -223,13 +240,20 @@ export class Menu {
         this.activate(document.elementFromPoint(touch.clientX, touch.clientY))
     }
 
-    // 既にカーソルが乗っている場合は何もしない(選択枠再描画やonFocus再発火を防ぐ)
+    // 既にカーソルが乗っている場合やホバーできない選択肢の場合は何もしない(選択枠再描画やonFocus再発火を防ぐ)
     private moveCursorTo(row: number, col: number) {
         if (this.cursor.row === row && this.cursor.col === col) return
+        if (!this.isHoverable(row, col)) return
 
         this.cursor = { row, col }
         this.updateSelectedClass()
-        this.getCurrentOption()?.onFocus?.()
+        this.focusCurrent()
+    }
+
+    private focusCurrent() {
+        this.focusPending = false
+        const option = this.getCurrentOption()
+        if (option?.type !== "dummy") option?.onFocus?.()
     }
 
     private playSound(sound: MenuSoundPattern | undefined) {
@@ -246,7 +270,7 @@ export class Menu {
 
     private select() {
         const option = this.getCurrentOption()
-        if (!option || option.disabled?.()) {
+        if (!option || option.type === "dummy" || option.disabled?.()) {
             this.se.playDisable()
             return
         }
@@ -262,10 +286,10 @@ export class Menu {
     }
 
     private updateDisabledClasses() {
-        // 関数呼び出しではなく、固定化されたoptions配列を参照する
+        // 関数呼び出しではなく固定化されたoptions配列を参照する
         this.getCurrentLayer().options.forEach((row, r) => {
             row.forEach((option, c) => {
-                this.optionElements[r]?.[c]?.classList.toggle("disabled", option.disabled?.() ?? false)
+                this.optionElements[r]?.[c]?.classList.toggle("disabled", isDisabled(option))
             })
         })
     }
@@ -291,10 +315,10 @@ export class Menu {
         return el
     }
 
-    // 要素ID -> 隠すならtrue、表示するならfalse、をまとめて切り替える。
-    // 入れ替えのときに隠す要素を薄れさせていると、その間も場所を取って新しい要素を押しのけてしまうし、
-    // 薄れるのを待ってから出すと切り替えがもたつく。なので入れ替えでは古い要素をすぐ消し、新しい要素だけをフェードインさせる。
-    // 隠すだけのとき(サブメニューを閉じて、下に残っていた親が見えるだけのとき)は、押しのけるものがないのでフェードアウトさせる
+    // 要素ID -> 隠すならtrue表示するならfalseをまとめて切り替える。
+    // 入れ替えのときに隠す要素を薄れさせているとその間も場所を取って新しい要素を押しのけてしまうし
+    // 薄れるのを待ってから出すと切り替えがもたつく。なので入れ替えでは古い要素をすぐ消し新しい要素だけをフェードインさせる。
+    // 隠すだけのとき(サブメニューを閉じて下に残っていた親が見えるだけのとき)は押しのけるものがないのでフェードアウトさせる
     private applyVisibility(changes: Map<string, boolean>) {
         const hiding = [...changes].filter(([, hidden]) => hidden).map(([id]) => this.getElement(id))
         const showing = [...changes].filter(([, hidden]) => !hidden).map(([id]) => this.getElement(id))
@@ -304,7 +328,7 @@ export class Menu {
     }
 
     // 切り替えの途中で逆向きの切り替えが来ることがある(すばやい操作をしたとき)。
-    // 予約しておいた続きが新しい切り替えを上書きしないよう、最後に望まれた状態をdatasetに覚えておき、続きの前に確かめる
+    // 予約しておいた続きが新しい切り替えを上書きしないよう最後に望まれた状態をdatasetに覚えておき続きの前に確かめる
     private hideNow(el: HTMLElement) {
         el.dataset.menuHidden = "true"
         el.style.transition = "none"
@@ -350,14 +374,49 @@ export class Menu {
                 throw new Error("空行である")
             }
         }
+
+        if (!this.isHoverable(this.cursor.row, this.cursor.col)) this.correctUnhoverableCursor()
     }
 
-    // カーソルが動いたらtrue、行が1つしかなく動かなかったらfalseを返す
+    // その位置に選択肢があってカーソルを乗せられるか
+    private isHoverable(row: number, col: number): boolean {
+        const option = this.getCurrentLayer().options[row]?.[col]
+        return !!option && option.type !== "dummy"
+    }
+
+    // ホバーできない選択肢の上にカーソルがある場合は右へそれでもなければ下の行へとたどり最初に乗れる選択肢へ移す
+    private correctUnhoverableCursor() {
+        const options = this.getCurrentLayer().options
+
+        for (let i = 0; i < options.length; i++) {
+            const row = (this.cursor.row + i) % options.length
+            const cols = options[row]?.length ?? 0
+
+            for (let j = 0; j < cols; j++) {
+                const col = i === 0 ? (this.cursor.col + j) % cols : j
+                if (!this.isHoverable(row, col)) continue
+
+                this.cursor = { row, col }
+                this.updateSelectedClass()
+                this.updateScrollContainer(this.getCurrentLayer(), row, this.scrollRows)
+                return
+            }
+        }
+
+        throw new Error("ホバーできる選択肢がない")
+    }
+
+    // カーソルが動いたらtrue動けなかったらfalseを返す。ホバーできない選択肢は飛ばしてその先の行へ進む
     moveRow(diff: number): boolean {
         const options = this.getCurrentLayer().options
-        if (options.length === 0) return false
+        const step = Math.sign(diff)
+        if (options.length === 0 || step === 0) return false
 
-        return this.moveToRow((this.cursor.row + diff + options.length) % options.length)
+        for (let i = 1; i < options.length; i++) {
+            const row = wrap(this.cursor.row + step * i, options.length)
+            if (this.isHoverable(row, this.clampCol(row, this.cursor.col))) return this.moveToRow(row)
+        }
+        return false
     }
 
     private moveToRow(row: number): boolean {
@@ -367,13 +426,13 @@ export class Menu {
         this.cursor = { row, col: this.clampCol(row, this.cursor.col) }
         this.updateSelectedClass()
         this.updateScrollContainer(layer, this.cursor.row, this.scrollRows)
-        this.getCurrentOption()?.onFocus?.()
+        this.focusCurrent()
         return true
     }
 
     // 表示範囲がdiff行(-1か1)ずれる位置までカーソルを動かす。
-    // 表示範囲の端でカーソルが中央に届いていないときは、カーソルが中央の行まで一気に動く。
-    // 全行が表示されている場合や、カーソルが動かなかった場合はfalseを返す
+    // 表示範囲の端でカーソルが中央に届いていないときはカーソルが中央の行まで一気に動く。
+    // 全行が表示されている場合やカーソルが動かなかった場合はfalseを返す
     private scrollBy(diff: -1 | 1): boolean {
         const layer = this.getCurrentLayer()
         const count = visibleRowCount(layer)
@@ -381,20 +440,34 @@ export class Menu {
 
         const centerRow = calculateScrollTop(layer, this.cursor.row) + diff + Math.floor((count - 1) / 2)
 
-        return this.moveToRow(diff > 0 ? Math.max(this.cursor.row + 1, centerRow) : Math.min(this.cursor.row - 1, centerRow))
+        // ホバーできない選択肢に当たったらスクロールの向きにさらに進める
+        let row = diff > 0 ? Math.max(this.cursor.row + 1, centerRow) : Math.min(this.cursor.row - 1, centerRow)
+        while (0 <= row && row < layer.options.length) {
+            if (this.isHoverable(row, this.clampCol(row, this.cursor.col))) return this.moveToRow(row)
+            row += diff
+        }
+        return false
     }
 
-    // カーソルが動いたらtrue、列が1つしかなく動かなかったらfalseを返す
+    // カーソルが動いたらtrue動けなかったらfalseを返す。ホバーできない選択肢は飛ばしてその先の列へ進む
     moveCol(diff: number): boolean {
         const row = this.getCurrentLayer().options[this.cursor.row]
-        if (!row) return false
+        const step = Math.sign(diff)
+        if (!row || step === 0) return false
 
-        const col = (this.cursor.col + diff + row.length) % row.length
+        let col = this.cursor.col
+        for (let i = 1; i < row.length; i++) {
+            const candidate = wrap(this.cursor.col + step * i, row.length)
+            if (!this.isHoverable(this.cursor.row, candidate)) continue
+
+            col = candidate
+            break
+        }
         if (col === this.cursor.col) return false
 
         this.cursor = { row: this.cursor.row, col }
         this.updateSelectedClass()
-        this.getCurrentOption()?.onFocus?.()
+        this.focusCurrent()
         return true
     }
 
@@ -433,7 +506,7 @@ export class Menu {
     }
 
     back(depth: number) {
-        // 何層も戻るときは、途中の層で表示してすぐ隠すような要素があるので、最後の状態だけをまとめて切り替える
+        // 何層も戻るときは途中の層で表示してすぐ隠すような要素があるので最後の状態だけをまとめて切り替える
         const changes = new Map<string, boolean>()
 
         for (let i = 0; i < depth; i++) {
@@ -472,14 +545,14 @@ export class Menu {
         this.updateSelectedClass()
 
         if (!first) {
-            this.getCurrentOption()?.onFocus?.()
+            this.focusCurrent()
         }
 
         this.correctCursor()
     }
 
     /**
-     * menuStack（操作対象）に積まない、プレビュー表示用などの静的なMenuOptionBoxを描画する。
+     * menuStack（操作対象）に積まないプレビュー表示用などの静的なMenuOptionBoxを描画する。
      * カーソル移動や選択操作の内部状態は更新・汚染しない。
      */
     renderPreviewBox(box: MenuOptionBox) {
@@ -503,10 +576,11 @@ export class Menu {
             this.optionElements = []
         }
 
-        if (layer.box.title) {
+        const titleText = layer.box.title?.()
+        if (titleText) {
             const title = document.createElement("span")
             title.className = "menu-title"
-            title.textContent = layer.box.title
+            title.textContent = titleText
             boxElement.appendChild(title)
         }
 
@@ -579,6 +653,15 @@ export class Menu {
     }
 }
 
+function isDisabled(option: MenuOption): boolean {
+    return option.type !== "dummy" && (option.disabled?.() ?? false)
+}
+
+// 負の値でも0以上length未満に収める剰余
+function wrap(value: number, length: number): number {
+    return ((value % length) + length) % length
+}
+
 function visibleRowCount(layer: MenuLayer): number | undefined {
     const maxVisibleRows = layer.box.maxVisibleRows
     if (maxVisibleRows === undefined) return undefined
@@ -604,11 +687,15 @@ function createOptionElement(option: MenuOption): HTMLElement {
     const optionEl = document.createElement("span")
     optionEl.className = "option"
 
-    if (option.disabled?.()) {
+    if (isDisabled(option)) {
         optionEl.classList.add("disabled")
     }
 
-    // 矢印(::before)をラベルとは別要素にして絶対配置することで、
+    if (option.type === "dummy") {
+        optionEl.classList.add("dummy")
+    }
+
+    // 矢印(::before)をラベルとは別要素にして絶対配置することで
     // 矢印の有無でラベルの表示位置(特に中央揃え時)がずれないようにする
     const labelEl = document.createElement("span")
     labelEl.className = "option-label"

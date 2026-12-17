@@ -1,15 +1,22 @@
-import type { Menu, MenuOptionBox, MenuSoundPattern } from "./Menu"
+import type { Menu, MenuOption, MenuOptionBox, MenuSoundPattern } from "./Menu"
 
 export namespace MenuPreset {
     export const buildConfirmBox = (
         menu: Menu,
         onConfirm: () => void,
         {
-            title = "ほんとに?",
-            elementId = "yes-no",
+            title = () => "ほんとに?",
+            elementId = "confirm",
             confirmSound,
             confirmLabel = "はい",
-        }: { title?: string; elementId?: string; confirmSound?: MenuSoundPattern; confirmLabel?: string } = {},
+            cancelLabel = "いいえ",
+        }: {
+            title: () => string
+            elementId: string
+            confirmSound?: MenuSoundPattern
+            confirmLabel: string
+            cancelLabel: string
+        },
     ): MenuOptionBox => ({
         elementId,
         title,
@@ -27,7 +34,7 @@ export namespace MenuPreset {
             [
                 {
                     type: "select",
-                    label: "いいえ",
+                    label: cancelLabel,
                     sound: "cancel",
                     onSelect: () => {
                         menu.back(1)
