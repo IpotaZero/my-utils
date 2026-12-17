@@ -9,6 +9,15 @@ export interface TalkConfig {
     canSkip?: boolean
 }
 
+/** flowの設定 */
+export interface FlowConfig {
+    name?: string
+    /** 1文字あたりの表示に要するフレーム数（省くとTextBoxのdefaultsの値） */
+    charInterval?: number
+    /** 打ち終えてから次の台詞へ進むまでのフレーム数（既定値: 90） */
+    hold?: number
+}
+
 /** sayで省いた項目に使う値。名前は会話ごとに違うので含めない */
 export type TalkDefaults = Omit<TalkConfig, "name">
 
@@ -49,14 +58,18 @@ export class TextBox {
     private readonly option: HTMLElement
     private readonly timer: HTMLElement
 
+    // say・ask・flowを始めるたびに増やす。後から始まったものに番を譲ったflowが箱に触らないようにする
+    private turn = 0
+
     // boxをクリック/タップした瞬間を、「ok」が1回押されたのと同じ扱いにするためのフラグ
     private boxClickPending = false
 
     constructor(
         private readonly input: DigitalInput.Reader<"ok" | "cancel" | "up" | "down" | "right" | "left">,
-        private readonly playSe: () => void,
         /** sayで省いた項目に使う値。あとから書き換えてもよい(文字送りの速さの設定など) */
         public defaults: TalkDefaults = {},
+        /** trueの間は台詞を送り続ける(早送りのキーを押している間など)。canSkipがfalseの台詞も打ち終われば送る。選択肢では止まる */
+        private readonly isFastForwarding: () => boolean = () => false,
     ) {
         this.box.innerHTML = `
             <div class="name"></div>
@@ -76,7 +89,7 @@ export class TextBox {
 
     // 「ok」が押されたか(boxのクリック待ちも1回分の押下として合成する)
     private isOkPushed(): boolean {
-        if (this.input.isRepeatPushed("ok", 50, 500)) return true
+        if (this.input.isPushed("ok")) return true
 
         if (this.boxClickPending) {
             this.boxClickPending = false
@@ -100,6 +113,7 @@ export class TextBox {
     }
 
     *say(texts: readonly string[], config: TalkConfig = {}) {
+        this.turn++
         this.reset()
         this.show()
 
@@ -123,6 +137,7 @@ export class TextBox {
         options: readonly string[] & { length: Length },
         { cancelable = false, title, timeoutFrame }: O = {} as O,
     ): Generator<void, AskResult<Length, O>, void> {
+        this.turn++
         this.reset()
         this.show()
 
@@ -156,6 +171,33 @@ export class TextBox {
         throw new Error()
     }
 
+    /**
+     * ボタンで送れない台詞を流す。textsを一つずつ打ち出しそれぞれholdフレーム置いて次へ進み最後に箱を閉じる。
+     * 入力を待たないので歩かせるなどほかの処理と並べて回す。途中でsayかaskを始めるとそちらに箱を譲って黙って終わる。
+     * 流している間の箱には text-box--flowing がつく
+     */
+    *flow(texts: readonly string[], { name = "", charInterval, hold = 90 }: FlowConfig = {}) {
+        const turn = ++this.turn
+        const alive = () => turn === this.turn
+
+        this.reset()
+        this.show()
+        this.box.classList.add("text-box--flowing")
+        this.name.innerHTML = name
+        this.name.classList.toggle("hidden", name === "")
+
+        for (const text of texts) {
+            this.box.classList.add("text-box--typing")
+            yield* this.typeText(text, charInterval ?? this.defaults.charInterval ?? 2, false, alive)
+            this.box.classList.remove("text-box--typing")
+            for (let f = 0; f < hold && alive(); f++) yield
+            if (!alive()) return
+        }
+
+        this.box.classList.remove("text-box--flowing")
+        this.box.classList.add("hidden")
+    }
+
     private *never(): Generator<void, never, void> {
         while (true) yield
     }
@@ -173,16 +215,16 @@ export class TextBox {
 
         while (true) {
             if (this.isOkPushed()) {
-                this.playSe()
+                // this.playSe()
                 return { type: "select", index: index as LessThan<Length> }
             }
 
             if (this.input.isPushed("right")) {
-                this.playSe()
+                // this.playSe()
                 index = (index + 1) % options.length
                 this.selectOption(index)
             } else if (this.input.isPushed("left")) {
-                this.playSe()
+                // this.playSe()
                 index = (index + options.length - 1) % options.length
                 this.selectOption(index)
             }
@@ -210,13 +252,13 @@ export class TextBox {
             yield
         }
 
-        this.playSe()
+        // this.playSe()
         return { type: "timeout" }
     }
 
     private reset() {
         this.box.classList.add("hidden")
-        this.box.classList.remove("text-box--done")
+        this.box.classList.remove("text-box--done", "text-box--typing", "text-box--flowing")
         this.name.innerText = ""
         this.name.classList.add("hidden")
         this.text.innerText = ""
@@ -247,7 +289,8 @@ export class TextBox {
         yield* this.wait()
     }
 
-    private *typeText(text: string, interval: number, canSkip: boolean) {
+    // aliveがfalseを返したら打つのをやめる(flowが箱を譲ったとき)
+    private *typeText(text: string, interval: number, canSkip: boolean, alive: () => boolean = () => true) {
         const tokens = text.match(/<[^>]+>|[\s\S]/g) ?? []
         let revealed = ""
 
@@ -258,13 +301,14 @@ export class TextBox {
             if (token.startsWith("<")) continue
 
             if (token.trim() !== "") {
-                this.playSe()
+                // this.playSe()
             }
 
             for (let f = 0; f < interval; f++) {
                 yield
+                if (!alive()) return
 
-                if (canSkip && (this.isOkPushed() || this.input.isPushed("cancel"))) {
+                if (canSkip && (this.isOkPushed() || this.input.isPushed("cancel") || this.isFastForwarding())) {
                     this.text.innerHTML = text
                     yield
                     return
@@ -274,7 +318,7 @@ export class TextBox {
     }
 
     private *wait() {
-        while (!(this.isOkPushed() || this.input.isPushed("cancel"))) yield
+        while (!(this.isOkPushed() || this.input.isPushed("cancel") || this.isFastForwarding())) yield
         yield
     }
 

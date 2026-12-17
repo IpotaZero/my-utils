@@ -2,21 +2,25 @@ import { GenUtils } from "@ipota/functions";
 // --- 3. TextBox クラス ---
 export class TextBox {
     input;
-    playSe;
     defaults;
+    isFastForwarding;
     box = document.createElement("div");
     name;
     text;
     option;
     timer;
+    // say・ask・flowを始めるたびに増やす。後から始まったものに番を譲ったflowが箱に触らないようにする
+    turn = 0;
     // boxをクリック/タップした瞬間を、「ok」が1回押されたのと同じ扱いにするためのフラグ
     boxClickPending = false;
-    constructor(input, playSe, 
+    constructor(input, 
     /** sayで省いた項目に使う値。あとから書き換えてもよい(文字送りの速さの設定など) */
-    defaults = {}) {
+    defaults = {}, 
+    /** trueの間は台詞を送り続ける(早送りのキーを押している間など)。canSkipがfalseの台詞も打ち終われば送る。選択肢では止まる */
+    isFastForwarding = () => false) {
         this.input = input;
-        this.playSe = playSe;
         this.defaults = defaults;
+        this.isFastForwarding = isFastForwarding;
         this.box.innerHTML = `
             <div class="name"></div>
             <div class="text"></div>
@@ -34,7 +38,7 @@ export class TextBox {
     }
     // 「ok」が押されたか(boxのクリック待ちも1回分の押下として合成する)
     isOkPushed() {
-        if (this.input.isRepeatPushed("ok", 50, 500))
+        if (this.input.isPushed("ok"))
             return true;
         if (this.boxClickPending) {
             this.boxClickPending = false;
@@ -53,6 +57,7 @@ export class TextBox {
         this.box.classList.add("hidden");
     }
     *say(texts, config = {}) {
+        this.turn++;
         this.reset();
         this.show();
         for (const text of texts) {
@@ -70,6 +75,7 @@ export class TextBox {
      * 選択肢を表示して入力を待つ
      */
     *ask(options, { cancelable = false, title, timeoutFrame } = {}) {
+        this.turn++;
         this.reset();
         this.show();
         // タイトルが指定されていればテキスト領域にセット
@@ -97,6 +103,31 @@ export class TextBox {
         }
         throw new Error();
     }
+    /**
+     * ボタンで送れない台詞を流す。textsを一つずつ打ち出しそれぞれholdフレーム置いて次へ進み最後に箱を閉じる。
+     * 入力を待たないので歩かせるなどほかの処理と並べて回す。途中でsayかaskを始めるとそちらに箱を譲って黙って終わる。
+     * 流している間の箱には text-box--flowing がつく
+     */
+    *flow(texts, { name = "", charInterval, hold = 90 } = {}) {
+        const turn = ++this.turn;
+        const alive = () => turn === this.turn;
+        this.reset();
+        this.show();
+        this.box.classList.add("text-box--flowing");
+        this.name.innerHTML = name;
+        this.name.classList.toggle("hidden", name === "");
+        for (const text of texts) {
+            this.box.classList.add("text-box--typing");
+            yield* this.typeText(text, charInterval ?? this.defaults.charInterval ?? 2, false, alive);
+            this.box.classList.remove("text-box--typing");
+            for (let f = 0; f < hold && alive(); f++)
+                yield;
+            if (!alive())
+                return;
+        }
+        this.box.classList.remove("text-box--flowing");
+        this.box.classList.add("hidden");
+    }
     *never() {
         while (true)
             yield;
@@ -110,16 +141,16 @@ export class TextBox {
         yield;
         while (true) {
             if (this.isOkPushed()) {
-                this.playSe();
+                // this.playSe()
                 return { type: "select", index: index };
             }
             if (this.input.isPushed("right")) {
-                this.playSe();
+                // this.playSe()
                 index = (index + 1) % options.length;
                 this.selectOption(index);
             }
             else if (this.input.isPushed("left")) {
-                this.playSe();
+                // this.playSe()
                 index = (index + options.length - 1) % options.length;
                 this.selectOption(index);
             }
@@ -144,12 +175,12 @@ export class TextBox {
             this.timer.style.width = `${ratio * 100}%`;
             yield;
         }
-        this.playSe();
+        // this.playSe()
         return { type: "timeout" };
     }
     reset() {
         this.box.classList.add("hidden");
-        this.box.classList.remove("text-box--done");
+        this.box.classList.remove("text-box--done", "text-box--typing", "text-box--flowing");
         this.name.innerText = "";
         this.name.classList.add("hidden");
         this.text.innerText = "";
@@ -174,7 +205,8 @@ export class TextBox {
         this.box.classList.add("text-box--done");
         yield* this.wait();
     }
-    *typeText(text, interval, canSkip) {
+    // aliveがfalseを返したら打つのをやめる(flowが箱を譲ったとき)
+    *typeText(text, interval, canSkip, alive = () => true) {
         const tokens = text.match(/<[^>]+>|[\s\S]/g) ?? [];
         let revealed = "";
         for (const token of tokens) {
@@ -183,11 +215,13 @@ export class TextBox {
             if (token.startsWith("<"))
                 continue;
             if (token.trim() !== "") {
-                this.playSe();
+                // this.playSe()
             }
             for (let f = 0; f < interval; f++) {
                 yield;
-                if (canSkip && (this.isOkPushed() || this.input.isPushed("cancel"))) {
+                if (!alive())
+                    return;
+                if (canSkip && (this.isOkPushed() || this.input.isPushed("cancel") || this.isFastForwarding())) {
                     this.text.innerHTML = text;
                     yield;
                     return;
@@ -196,7 +230,7 @@ export class TextBox {
         }
     }
     *wait() {
-        while (!(this.isOkPushed() || this.input.isPushed("cancel")))
+        while (!(this.isOkPushed() || this.input.isPushed("cancel") || this.isFastForwarding()))
             yield;
         yield;
     }
